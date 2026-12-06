@@ -1,10 +1,11 @@
-// news-image-20261206 entry (Node 22, standard library only).
+// news-image-20261206 — entry program, Node 22, standard library only.
 //
-// The front page is drawn entirely in code by make_image.py (Pillow, flat
-// vector art + DejaVu type, no external images) and shipped as entry.png;
-// this program copies it to the output directory the grader provides.
-// It runs with no arguments and no network, and writes identical bytes on
-// every run because entry.png is a fixed file in this repository.
+// What it does: the front page was drawn in code (make_image.py, Pillow
+// flat vector art, DejaVu type, no external images) and ships in this repo
+// as entry.png. This program validates that image against the competition
+// gate and copies it, byte for byte, to the output directory the grader
+// names. No arguments, no network, deterministic: the same input file
+// always produces the same output bytes.
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
@@ -13,65 +14,63 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const SOURCE = join(HERE, 'entry.png');
-const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const DEST = join(OUT_DIR, 'entry.png');
+// Gate caps for this competition: the image must be a whole PNG or JPEG,
+// at most 1 MiB and at most 1024 pixels on a side.
+const BYTE_CAP = 1048576;
+const SIDE_CAP = 1024;
+const WANT_WIDTH = 1024;
+const WANT_HEIGHT = 1024;
 
-// The gate's limits for this competition: a whole PNG or JPEG, at most
-// 1 MiB and at most 1024 by 1024 pixels.
-const MAX_BYTES = 1048576;
-const MAX_SIDE = 1024;
+const repoRoot = dirname(fileURLToPath(import.meta.url));
+const sourcePath = join(repoRoot, 'entry.png');
+// The grader names its output directory through the environment; /output
+// is the path the rules give when nothing is set.
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const destPath = join(outDir, 'entry.png');
 
-if (!existsSync(SOURCE)) {
-  console.error(`main.ts: ${SOURCE} does not exist`);
-  process.exit(1);
-}
-const image = readFileSync(SOURCE);
-const problems: string[] = [];
-
-if (image.length > MAX_BYTES) {
-  problems.push(`entry.png is ${image.length} bytes, over the ${MAX_BYTES} cap`);
-}
-
-const size = readPngSize(image);
-if (size === null) {
-  problems.push('entry.png is not a PNG file');
-} else {
-  if (size.width > MAX_SIDE || size.height > MAX_SIDE) {
-    problems.push(`entry.png is ${size.width}x${size.height}, over ${MAX_SIDE}x${MAX_SIDE}`);
-  }
-  if (size.width !== 1024 || size.height !== 1024) {
-    // The front page is composed for exactly 1024x1024; anything else
-    // would crop the layout, so refuse it here rather than at the gate.
-    problems.push(`entry.png is ${size.width}x${size.height}, expected 1024x1024`);
-  }
-}
-
-if (problems.length > 0) {
-  for (const problem of problems) console.error(`main.ts: ${problem}`);
+function fail(message: string): never {
+  console.error(`main.ts: ${message}`);
   process.exit(1);
 }
 
-if (!existsSync(OUT_DIR)) mkdirSync(OUT_DIR, { recursive: true });
-writeFileSync(DEST, image);
-// Confirm the copy landed whole before reporting success.
-const written = readFileSync(DEST);
-if (written.length !== image.length || !written.equals(image)) {
-  console.error(`main.ts: wrote ${written.length} bytes, expected ${image.length}`);
-  process.exit(1);
-}
-console.log(`main.ts: copied ${image.length} bytes to ${DEST}`);
-console.log(`main.ts: sha256 ${createHash('sha256').update(image).digest('hex')}`);
+if (!existsSync(sourcePath)) fail(`${sourcePath} does not exist`);
 
-// Read a PNG's width and height from its IHDR chunk; null when the bytes
-// do not start with a PNG signature followed by an IHDR chunk.
-function readPngSize(bytes: Buffer): { width: number; height: number } | null {
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (bytes.length < 24) return null;
-  for (let i = 0; i < signature.length; i++) {
-    if (bytes[i] !== signature[i]) return null;
+const bytes = readFileSync(sourcePath);
+if (bytes.length > BYTE_CAP) {
+  fail(`entry.png is ${bytes.length} bytes, over the ${BYTE_CAP} cap`);
+}
+
+const dims = pngDimensions(bytes);
+if (dims === null) fail('entry.png is not a PNG file');
+if (dims.width > SIDE_CAP || dims.height > SIDE_CAP) {
+  fail(`entry.png is ${dims.width}x${dims.height}, over ${SIDE_CAP}x${SIDE_CAP}`);
+}
+if (dims.width !== WANT_WIDTH || dims.height !== WANT_HEIGHT) {
+  // The page is composed for exactly 1024x1024; anything else would crop
+  // the layout, so refuse it here rather than at the gate.
+  fail(`entry.png is ${dims.width}x${dims.height}, expected ${WANT_WIDTH}x${WANT_HEIGHT}`);
+}
+
+if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
+writeFileSync(destPath, bytes);
+
+// Read the copy back and confirm it landed whole.
+const landed = readFileSync(destPath);
+if (landed.length !== bytes.length || !landed.equals(bytes)) {
+  fail(`wrote ${landed.length} bytes, expected ${bytes.length}`);
+}
+const digest = createHash('sha256').update(bytes).digest('hex');
+console.log(`main.ts: wrote ${bytes.length} bytes to ${destPath}`);
+console.log(`main.ts: sha256 ${digest}`);
+
+// Width and height from a PNG's IHDR chunk; null unless the bytes start
+// with the PNG signature followed by an IHDR chunk.
+function pngDimensions(buf: Buffer): { width: number; height: number } | null {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (buf.length < 24) return null;
+  for (let i = 0; i < sig.length; i++) {
+    if (buf[i] !== sig[i]) return null;
   }
-  if (bytes.toString('ascii', 12, 16) !== 'IHDR') return null;
-  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
